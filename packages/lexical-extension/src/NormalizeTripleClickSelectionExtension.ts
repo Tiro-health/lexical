@@ -27,7 +27,7 @@ import {
   $updateDOMSelection,
   COMMAND_PRIORITY_BEFORE_CRITICAL,
   defineExtension,
-  getDOMSelection,
+  getDOMSelectionForEditor,
   mergeRegister,
   safeCast,
   SELECTION_CHANGE_COMMAND,
@@ -118,8 +118,7 @@ function $fixFocusOverselection() {
       );
       const editor = $getEditor();
       const rootElement = editor.getRootElement();
-      const domSelection =
-        rootElement && getDOMSelection(rootElement.ownerDocument.defaultView);
+      const domSelection = rootElement && getDOMSelectionForEditor(editor);
       if (domSelection) {
         $updateDOMSelection(
           $getPreviousSelection(),

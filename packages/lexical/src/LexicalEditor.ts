@@ -59,7 +59,7 @@ import {
   getCachedClassNameArray,
   getCachedTypeToNodeMap,
   getDefaultView,
-  getDOMSelection,
+  getDOMSelectionForEditor,
   getRegisteredNode,
   getStaticNodeConfig,
   hasOwnExportDOM,
@@ -1680,7 +1680,7 @@ export class LexicalEditor {
       rootElement.blur();
     }
 
-    const domSelection = getDOMSelection(this._window);
+    const domSelection = getDOMSelectionForEditor(this);
 
     if (domSelection !== null) {
       domSelection.removeAllRanges();
