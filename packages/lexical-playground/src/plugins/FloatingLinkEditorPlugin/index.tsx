@@ -37,7 +37,7 @@ import {
   COMMAND_PRIORITY_CRITICAL,
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
-  getDOMSelection,
+  getDOMSelectionForEditor,
   KEY_ESCAPE_COMMAND,
   LexicalEditor,
   RangeSelection,
@@ -159,7 +159,7 @@ function FloatingLinkEditor({
       }
     }
 
-    const nativeSelection = getDOMSelection(editor._window);
+    const nativeSelection = getDOMSelectionForEditor(editor);
     const activeElement = document.activeElement;
 
     const rootElement = editor.getRootElement();

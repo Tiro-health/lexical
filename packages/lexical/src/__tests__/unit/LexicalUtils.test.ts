@@ -33,7 +33,10 @@ import {describe, expect, test, vi} from 'vitest';
 import {
   emptyFunction,
   generateRandomKey,
+  getActiveElement,
   getCachedTypeToNodeMap,
+  getDOMSelection,
+  getDOMSelectionForEditor,
   getTextDirection,
   isArray,
   isExactShortcutMatch,
@@ -964,6 +967,55 @@ describe('$copyNode', () => {
       expect($getState(copiedParagraph, STRING_STATE)).toBe('non-default');
       expect(initialParagraph.__string).toBe('not-aliased');
       expect(copiedParagraph.__string).toBe('non-default');
+    });
+  });
+});
+
+describe('DOM selection / activeElement helpers', () => {
+  initializeUnitTest(testEnv => {
+    test('getDOMSelection(null) returns null (no global window fallback)', () => {
+      // Pre-existing behavior of `getDOMSelection` was to fall back to the
+      // global `window` when `targetWindow` was null. That fallback masked
+      // multi-window/iframe bugs. The function now returns null instead.
+      expect(getDOMSelection(null)).toBe(null);
+    });
+
+    test('getDOMSelection(window) returns the window Selection', () => {
+      const sel = getDOMSelection(window);
+      expect(sel).toBe(window.getSelection());
+    });
+
+    test('getDOMSelectionForEditor(editor) reads from the editor window', () => {
+      const {editor} = testEnv;
+      const sel = getDOMSelectionForEditor(editor);
+      expect(sel).toBe(editor._window!.getSelection());
+    });
+
+    test('getDOMSelectionForEditor(editor) returns null when editor has no window', () => {
+      const editor = createEditor();
+      // No setRootElement call, so editor._window is null.
+      expect(editor._window).toBe(null);
+      expect(getDOMSelectionForEditor(editor)).toBe(null);
+    });
+
+    test('getActiveElement(editor) reads from the editor root ownerDocument', () => {
+      const {editor, container} = testEnv;
+      // The harness mounts the editor into document.body, so ownerDocument
+      // is the test document. activeElement should reflect what is focused
+      // on that document.
+      const root = editor.getRootElement()!;
+      root.focus();
+      expect(getActiveElement(editor)).toBe(root);
+      // Sanity: same result as querying the ownerDocument directly.
+      expect(getActiveElement(editor)).toBe(
+        container.ownerDocument.activeElement,
+      );
+    });
+
+    test('getActiveElement(editor) returns null when editor has no root', () => {
+      const editor = createEditor();
+      expect(editor.getRootElement()).toBe(null);
+      expect(getActiveElement(editor)).toBe(null);
     });
   });
 });

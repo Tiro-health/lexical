@@ -749,7 +749,7 @@ export function $updateSelectedTextFromDOM(
   data?: string,
 ): void {
   // Update the text content with the latest composition text
-  const domSelection = getDOMSelection(getWindow(editor));
+  const domSelection = getDOMSelectionForEditor(editor);
   if (domSelection === null) {
     return;
   }
@@ -1822,14 +1822,38 @@ export function $updateDOMBlockCursorElement(
 }
 
 /**
- * Returns the selection for the given window, or the global window if null.
- * Will return null if {@link CAN_USE_DOM} is false.
+ * Returns the selection for the given window. Returns null if `targetWindow`
+ * is null or {@link CAN_USE_DOM} is false.
+ *
+ * In multi-window or multi-document scenarios (iframes, popups, open shadow
+ * roots) calling `window.getSelection()` on the global window is wrong — it
+ * returns the selection of the top-level document, which may not be the
+ * document that hosts the editor. Always pass the editor's own window
+ * (`editor._window`) or use {@link getDOMSelectionForEditor}.
  *
  * @param targetWindow The window to get the selection from
  * @returns a Selection or null
  */
 export function getDOMSelection(targetWindow: null | Window): null | Selection {
-  return !CAN_USE_DOM ? null : (targetWindow || window).getSelection();
+  return !CAN_USE_DOM || targetWindow === null
+    ? null
+    : targetWindow.getSelection();
+}
+
+/**
+ * Returns the native Selection associated with this editor's window. This is
+ * the canonical seam for any code that needs to read or write the DOM
+ * selection — it never falls back to the global `window` and so behaves
+ * correctly when the editor is mounted in an iframe, a popup, or (in a
+ * later commit) an open shadow root.
+ *
+ * @param editor The editor whose window to read the selection from
+ * @returns a Selection or null when the editor has no attached window
+ */
+export function getDOMSelectionForEditor(
+  editor: LexicalEditor,
+): null | Selection {
+  return getDOMSelection(editor._window);
 }
 
 /**
@@ -1843,6 +1867,22 @@ export function getDOMSelectionFromTarget(
 ): null | Selection {
   const defaultView = getDefaultView(eventTarget);
   return defaultView ? defaultView.getSelection() : null;
+}
+
+/**
+ * Returns the currently-focused element from the perspective of this editor's
+ * root document. In multi-document scenarios the global `document.activeElement`
+ * may point at the wrong document; this helper derives the right one from the
+ * editor's root.
+ *
+ * @internal
+ */
+export function getActiveElement(editor: LexicalEditor): Element | null {
+  const rootElement = editor.getRootElement();
+  if (rootElement === null) {
+    return null;
+  }
+  return rootElement.ownerDocument.activeElement;
 }
 
 export function $splitNode(
