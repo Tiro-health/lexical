@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Lexical Shadow DOM Spike — Phase 0 hypothesis verification</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 1100px; margin: 1em auto; padding: 0 1em; }
+  h1 { font-size: 1.2em; }
+  #host { border: 2px solid #888; padding: 0.5em; margin: 0.5em 0; min-height: 80px; }
+  button { margin: 2px; padding: 4px 10px; font-size: 12px; }
+  #log { background: #111; color: #0f0; font-family: ui-monospace, monospace; font-size: 12px; padding: 8px; height: 380px; overflow: auto; white-space: pre-wrap; }
+  .pass { color: #6f6; }
+  .fail { color: #f66; font-weight: bold; }
+  .info { color: #8cf; }
+  .head { color: #ff8; font-weight: bold; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td, th { border: 1px solid #555; padding: 2px 8px; font-size: 12px; }
+  #summary td.pass { background: #163; color: #fff; }
+  #summary td.fail { background: #611; color: #fff; }
+  #summary td.partial { background: #640; color: #fff; }
+</style>
+</head>
+<body>
+<h1>Lexical Shadow DOM Spike — Phase 0</h1>
+<p>Open this page in Chrome / Firefox / Safari. Click "Run all" and inspect the log. The summary table at the bottom is the Phase 0 compat table.</p>
+
+<div id="host"><!-- shadow root attached here --></div>
+
+<div>
+  <button id="btnSeed">1. Seed text + select "world"</button>
+  <button id="btnH1">H1: window.getSelection() anchorNode</button>
+  <button id="btnH2">H2: getComposedRanges()</button>
+  <button id="btnH3">H3: setBaseAndExtent re-pin</button>
+  <button id="btnH4">H4: modify() per granularity</button>
+  <button id="btnH5">H5: beforeinput + getTargetRanges</button>
+  <button id="btnH6">H6: getBoundingClientRect</button>
+  <button id="btnAll" style="font-weight:bold;background:#fc6">▶ Run all</button>
+  <button id="btnClear">Clear log</button>
+</div>
+
+<pre id="log"></pre>
+<h2>Compat summary</h2>
+<table id="summary">
+  <thead><tr><th>Hypothesis</th><th>Result</th><th>Detail</th></tr></thead>
+  <tbody></tbody>
+</table>
+<p id="userAgent" style="color:#888;font-size:11px"></p>
+
+<script>
+'use strict';
+// ============================================================================
+// Phase 0 spike: verify the architectural assumptions in plan
+// /Users/axelvanraes/.claude/plans/purring-nibbling-babbage.md
+// ============================================================================
+
+const log = document.getElementById('log');
+const summaryBody = document.querySelector('#summary tbody');
+document.getElementById('userAgent').textContent = navigator.userAgent;
+
+const results = {}; // hypothesis -> {status: 'pass'|'fail'|'partial', detail: string}
+
+function write(msg, cls = '') {
+  const span = document.createElement('span');
+  if (cls) span.className = cls;
+  span.textContent = msg + '\n';
+  log.appendChild(span);
+  log.scrollTop = log.scrollHeight;
+}
+function head(msg) { write('\n=== ' + msg + ' ===', 'head'); }
+function info(msg) { write(msg, 'info'); }
+function pass(msg) { write('PASS: ' + msg, 'pass'); }
+function fail(msg) { write('FAIL: ' + msg, 'fail'); }
+function record(h, status, detail) {
+  results[h] = { status, detail };
+  renderSummary();
+}
+function renderSummary() {
+  summaryBody.innerHTML = '';
+  Object.keys(results).sort().forEach(h => {
+    const { status, detail } = results[h];
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${h}</td><td class="${status}">${status.toUpperCase()}</td><td>${detail}</td>`;
+    summaryBody.appendChild(tr);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Build the shadow-scoped contenteditable
+// ---------------------------------------------------------------------------
+const host = document.getElementById('host');
+const shadow = host.attachShadow({ mode: 'open' });
+shadow.innerHTML = `
+  <style>
+    .editor { outline: 1px dashed #6cf; padding: 6px; min-height: 60px; font-family: ui-monospace, monospace; }
+    .editor:focus { outline: 2px solid #2af; }
+  </style>
+  <div class="editor" contenteditable="true" id="editor">Hello beautiful world from a shadow root</div>
+`;
+const editor = shadow.getElementById('editor');
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function isInsideShadow(node) {
+  if (!node) return false;
+  let n = node;
+  while (n) {
+    if (n === shadow) return true;
+    if (n.parentNode == null && n.host === host) return true;
+    n = n.parentNode || n.host;
+  }
+  return n === shadow;
+}
+
+function describeNode(node) {
+  if (!node) return 'null';
+  if (node.nodeType === Node.TEXT_NODE) return `#text("${node.data.slice(0, 30)}")`;
+  if (node.nodeType === Node.ELEMENT_NODE) return `<${node.tagName.toLowerCase()}>`;
+  if (node === shadow) return 'ShadowRoot';
+  if (node === document) return 'Document';
+  return `nodeType=${node.nodeType}`;
+}
+
+function seedSelection(start, end) {
+  // Select start..end of the FIRST text node in the editor (i.e., inside shadow)
+  const text = editor.firstChild;
+  if (!text || text.nodeType !== Node.TEXT_NODE) {
+    fail('editor.firstChild is not a text node — got ' + describeNode(text));
+    return null;
+  }
+  editor.focus(); // WebKit requires focus BEFORE selection mutation in shadow
+  const range = new Range();
+  range.setStart(text, start);
+  range.setEnd(text, end);
+  const sel = window.getSelection();
+  sel.removeAllRanges();
+  try {
+    sel.addRange(range);
+  } catch (e) {
+    // Some browsers throw on addRange across shadow — fall back to setBaseAndExtent
+    sel.setBaseAndExtent(text, start, text, end);
+  }
+  return { text, range };
+}
+
+// ---------------------------------------------------------------------------
+// H1 — window.getSelection().anchorNode behavior across shadow boundary
+// ---------------------------------------------------------------------------
+function runH1() {
+  head('H1: window.getSelection().anchorNode for selection inside open shadow root');
+  const seeded = seedSelection(6, 11); // selects "beauti" → actually offset 6..11
+  if (!seeded) return record('H1', 'fail', 'seed failed');
+
+  const sel = window.getSelection();
+  info(`anchorNode = ${describeNode(sel.anchorNode)}  anchorOffset=${sel.anchorOffset}`);
+  info(`focusNode  = ${describeNode(sel.focusNode)}   focusOffset =${sel.focusOffset}`);
+  info(`anchorNode is inside shadow? ${isInsideShadow(sel.anchorNode)}`);
+  info(`anchorNode === host? ${sel.anchorNode === host}`);
+  info(`anchorNode === document.body? ${sel.anchorNode === document.body}`);
+
+  const insideShadow = isInsideShadow(sel.anchorNode);
+  if (insideShadow) {
+    pass('anchorNode is INSIDE the shadow tree — Lexical does not actually need shadow-special reader code on this browser');
+    record('H1', 'partial', 'anchorNode already inside shadow → shadow path may be unnecessary on this browser');
+  } else if (sel.anchorNode === host || sel.anchorNode === document.body || sel.anchorNode == null) {
+    pass('anchorNode is collapsed to host/body/null as expected — confirms need for getComposedRanges');
+    record('H1', 'pass', 'anchorNode hidden behind shadow boundary as expected');
+  } else {
+    fail('anchorNode is something unexpected: ' + describeNode(sel.anchorNode));
+    record('H1', 'fail', 'unexpected anchorNode: ' + describeNode(sel.anchorNode));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// H2 — getComposedRanges returns shadow-tree StaticRanges
+// ---------------------------------------------------------------------------
+function runH2() {
+  head('H2: Selection.getComposedRanges({shadowRoots: [shadow]})');
+  if (!('getComposedRanges' in Selection.prototype)) {
+    fail('getComposedRanges not available on this browser');
+    record('H2', 'fail', 'API not implemented');
+    return;
+  }
+  const seeded = seedSelection(6, 15);
+  if (!seeded) return record('H2', 'fail', 'seed failed');
+  const sel = window.getSelection();
+  const ranges = sel.getComposedRanges({ shadowRoots: [shadow] });
+  info(`ranges.length = ${ranges.length}`);
+  if (ranges.length === 0) {
+    fail('getComposedRanges returned an empty array');
+    record('H2', 'fail', 'returned 0 ranges');
+    return;
+  }
+  const r = ranges[0];
+  info(`startContainer = ${describeNode(r.startContainer)}  startOffset=${r.startOffset}`);
+  info(`endContainer   = ${describeNode(r.endContainer)}    endOffset  =${r.endOffset}`);
+  const startInside = isInsideShadow(r.startContainer);
+  const endInside = isInsideShadow(r.endContainer);
+  info(`startContainer inside shadow? ${startInside}`);
+  info(`endContainer   inside shadow? ${endInside}`);
+  if (startInside && endInside) {
+    pass('Both endpoints are inside the shadow tree');
+    record('H2', 'pass', `${ranges.length} range(s) with shadow-tree endpoints`);
+  } else {
+    fail('At least one endpoint is NOT inside shadow tree');
+    record('H2', 'fail', 'endpoints leak outside shadow');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// H3 — setBaseAndExtent re-pin sticks
+// ---------------------------------------------------------------------------
+function runH3() {
+  head('H3: setBaseAndExtent(shadow-tree-node, …) re-pin sticks');
+  if (!('getComposedRanges' in Selection.prototype)) {
+    fail('Skipped — getComposedRanges not available');
+    record('H3', 'fail', 'skipped, depends on H2');
+    return;
+  }
+  const seeded = seedSelection(6, 15);
+  if (!seeded) return record('H3', 'fail', 'seed failed');
+  const sel = window.getSelection();
+  const r = sel.getComposedRanges({ shadowRoots: [shadow] })[0];
+  if (!r) {
+    record('H3', 'fail', 'no composed range');
+    return;
+  }
+
+  try {
+    sel.setBaseAndExtent(r.startContainer, r.startOffset, r.endContainer, r.endOffset);
+  } catch (e) {
+    fail('setBaseAndExtent threw: ' + e.message);
+    record('H3', 'fail', 'threw: ' + e.message);
+    return;
+  }
+
+  // Read back from light-tree script context
+  const after = window.getSelection();
+  info(`after re-pin: anchorNode = ${describeNode(after.anchorNode)}  anchorOffset=${after.anchorOffset}`);
+  info(`after re-pin: focusNode  = ${describeNode(after.focusNode)}   focusOffset =${after.focusOffset}`);
+  info(`anchorNode inside shadow? ${isInsideShadow(after.anchorNode)}`);
+  info(`anchorNode === r.startContainer? ${after.anchorNode === r.startContainer}`);
+
+  if (after.anchorNode === r.startContainer && after.focusNode === r.endContainer) {
+    pass('Re-pin sticks: anchor/focus identity matches the shadow-tree nodes when read from light tree');
+    record('H3', 'pass', 'anchor/focus identity preserved');
+  } else if (isInsideShadow(after.anchorNode)) {
+    pass('Anchor is inside shadow but identity drifted (possibly normalized) — still usable');
+    record('H3', 'partial', 'inside shadow but identity drifted');
+  } else {
+    fail('Re-pin did not stick — anchor is back outside shadow');
+    record('H3', 'fail', 'anchor collapsed back to host after re-pin');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// H4 — Selection.modify after re-pin, per granularity × direction × alter
+// ---------------------------------------------------------------------------
+function runH4() {
+  head('H4: Selection.modify after re-pin (character / word / lineboundary × backward / forward × move / extend)');
+  if (!('getComposedRanges' in Selection.prototype)) {
+    fail('Skipped — depends on H2');
+    record('H4', 'fail', 'skipped, depends on H2');
+    return;
+  }
+  if (typeof window.getSelection().modify !== 'function') {
+    fail('selection.modify is not a function on this browser');
+    record('H4', 'fail', 'API missing');
+    return;
+  }
+
+  const grans = ['character', 'word', 'lineboundary'];
+  const dirs = ['backward', 'forward'];
+  const alters = ['move', 'extend'];
+  const matrix = {};
+  let total = 0, ok = 0;
+
+  for (const gran of grans) {
+    for (const dir of dirs) {
+      for (const alter of alters) {
+        total++;
+        // start with a NON-collapsed selection (offset 6..15 inside "beautiful")
+        // — modify() on a collapsed caret has different semantics
+        const startA = (alter === 'extend') ? 6 : 22;
+        const startB = (alter === 'extend') ? 6 : 22; // collapsed at 22 for "move", spans 6..6 then we'll extend
+        seedSelection(startA, startB);
+        const sel = window.getSelection();
+        if ('getComposedRanges' in Selection.prototype) {
+          const r0 = sel.getComposedRanges({ shadowRoots: [shadow] })[0];
+          if (r0) sel.setBaseAndExtent(r0.startContainer, r0.startOffset, r0.endContainer, r0.endOffset);
+        }
+        const beforeAnchor = sel.anchorNode;
+        const beforeFocus = sel.focusNode;
+        const beforeAnchorOff = sel.anchorOffset;
+        const beforeFocusOff = sel.focusOffset;
+        let threw = null;
+        try {
+          sel.modify(alter, dir, gran);
+        } catch (e) {
+          threw = e.message;
+        }
+        const afterAnchor = sel.anchorNode;
+        const afterFocus = sel.focusNode;
+        const afterAnchorOff = sel.anchorOffset;
+        const afterFocusOff = sel.focusOffset;
+        const key = `${alter}/${dir}/${gran}`;
+
+        // Re-derive shadow-tree position via getComposedRanges (the same trick
+        // Lexical reader would use): if the post-modify state is observable
+        // from inside the shadow, count it as OK even if light-tree read shows
+        // the host.
+        let composedAfter = null;
+        if ('getComposedRanges' in Selection.prototype) {
+          const r1 = sel.getComposedRanges({ shadowRoots: [shadow] })[0];
+          if (r1) composedAfter = {
+            startContainer: r1.startContainer, startOffset: r1.startOffset,
+            endContainer: r1.endContainer, endOffset: r1.endOffset,
+          };
+        }
+
+        const lightInsideShadow = isInsideShadow(afterAnchor);
+        const composedInsideShadow = composedAfter
+          ? (isInsideShadow(composedAfter.startContainer) && isInsideShadow(composedAfter.endContainer))
+          : false;
+        const moved = (alter === 'extend')
+          ? (afterFocus !== beforeFocus || afterFocusOff !== beforeFocusOff)
+          : (afterAnchor !== beforeAnchor || afterAnchorOff !== beforeAnchorOff);
+
+        let status;
+        if (threw) status = 'THREW:' + threw;
+        else if (moved && lightInsideShadow) status = 'OK';
+        else if (moved && composedInsideShadow) status = 'OK-COMPOSED-ONLY'; // light-tree hides it but composed sees it
+        else if (moved && !lightInsideShadow && !composedInsideShadow) status = 'MOVED-OUT';
+        else status = 'NO-OP';
+        matrix[key] = status;
+        if (status === 'OK' || status === 'OK-COMPOSED-ONLY') ok++;
+        // Diagnostic line per combo
+        const lightDesc = `light:${describeNode(afterAnchor)}@${afterAnchorOff}..${describeNode(afterFocus)}@${afterFocusOff}`;
+        const composedDesc = composedAfter
+          ? `composed:${describeNode(composedAfter.startContainer)}@${composedAfter.startOffset}..${describeNode(composedAfter.endContainer)}@${composedAfter.endOffset}`
+          : 'composed:none';
+        write(`  ${key.padEnd(34)} ${status.padEnd(20)}  ${lightDesc}  ${composedDesc}`, (status.startsWith('OK')) ? 'pass' : 'fail');
+      }
+    }
+  }
+  const detail = `${ok}/${total} combinations OK`;
+  if (ok === total) {
+    pass(detail + ' — modify() works in shadow DOM, no segmentation fallback needed');
+    record('H4', 'pass', detail);
+  } else if (ok >= total * 0.66) {
+    record('H4', 'partial', detail + ' (per-combination details in log)');
+  } else {
+    record('H4', 'fail', detail);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// H5 — beforeinput fires + getTargetRanges returns shadow-tree ranges
+// ---------------------------------------------------------------------------
+function runH5() {
+  return new Promise(resolve => {
+    head('H5: beforeinput composed event + getTargetRanges() with shadow nodes');
+    seedSelection(22, 22); // caret in "world"
+    const sel = window.getSelection();
+    const r0 = 'getComposedRanges' in Selection.prototype
+      ? sel.getComposedRanges({ shadowRoots: [shadow] })[0]
+      : null;
+    if (r0) sel.setBaseAndExtent(r0.startContainer, r0.startOffset, r0.endContainer, r0.endOffset);
+
+    let fired = false;
+    let detail = '';
+    function onBeforeInput(e) {
+      fired = true;
+      info(`beforeinput received  inputType=${e.inputType}  composed=${e.composed}  bubbles=${e.bubbles}`);
+      info(`target = ${describeNode(e.target)}`);
+      info(`isTrusted = ${e.isTrusted}`);
+      const targetRanges = (typeof e.getTargetRanges === 'function') ? e.getTargetRanges() : [];
+      info(`getTargetRanges().length = ${targetRanges.length}`);
+      if (targetRanges.length > 0) {
+        const tr = targetRanges[0];
+        info(`  startContainer = ${describeNode(tr.startContainer)}`);
+        info(`  endContainer   = ${describeNode(tr.endContainer)}`);
+        const inside = isInsideShadow(tr.startContainer) && isInsideShadow(tr.endContainer);
+        info(`  ranges inside shadow? ${inside}`);
+        if (e.composed && inside) {
+          pass('beforeinput composed=true with shadow-tree target ranges — Lexical input pipeline works as-is');
+          detail = 'composed=true + shadow ranges';
+          record('H5', 'pass', detail);
+        } else if (e.composed) {
+          pass('beforeinput composed=true (target ranges absent or outside shadow)');
+          detail = `composed=true, ranges=${targetRanges.length} inside=${inside}`;
+          record('H5', 'partial', detail);
+        } else {
+          fail('beforeinput composed=false');
+          detail = 'composed=false';
+          record('H5', 'fail', detail);
+        }
+      } else {
+        const stat = e.composed ? 'partial' : 'fail';
+        detail = `no target ranges, composed=${e.composed}`;
+        record('H5', stat, detail);
+      }
+      editor.removeEventListener('beforeinput', onBeforeInput, true);
+      resolve();
+    }
+    editor.addEventListener('beforeinput', onBeforeInput, true);
+
+    // Synthesize a beforeinput by sending a key. document.execCommand still
+    // triggers beforeinput in modern browsers for some commands.
+    info('Dispatching synthetic InputEvent + execCommand("insertText","x")…');
+    try {
+      // Approach: use execCommand which still fires beforeinput in evergreen
+      // browsers on contenteditable. If that no-ops, fall back to a dispatched
+      // beforeinput event.
+      editor.focus();
+      const okExec = document.execCommand('insertText', false, 'x');
+      info('execCommand returned ' + okExec);
+    } catch (e) {
+      info('execCommand threw: ' + e.message);
+    }
+    setTimeout(() => {
+      if (!fired) {
+        // Final fallback: dispatch a real InputEvent and see whether the listener inside the shadow receives it
+        const ev = new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, composed: true, cancelable: true });
+        editor.dispatchEvent(ev);
+      }
+      setTimeout(() => {
+        if (!fired) {
+          fail('No beforeinput fired within 200ms');
+          record('H5', 'fail', 'no beforeinput fired');
+          editor.removeEventListener('beforeinput', onBeforeInput, true);
+          resolve();
+        }
+      }, 200);
+    }, 100);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// H6 — getBoundingClientRect for shadow-tree nodes
+// ---------------------------------------------------------------------------
+function runH6() {
+  head('H6: getBoundingClientRect for shadow-tree nodes and Ranges');
+  const text = editor.firstChild;
+  if (!text) {
+    record('H6', 'fail', 'no text node');
+    return;
+  }
+  const elRect = editor.getBoundingClientRect();
+  info(`editor.getBoundingClientRect = ${JSON.stringify({x:elRect.x|0, y:elRect.y|0, w:elRect.width|0, h:elRect.height|0})}`);
+  const r = new Range();
+  r.selectNodeContents(text);
+  const rRect = r.getBoundingClientRect();
+  info(`Range(text).getBoundingClientRect = ${JSON.stringify({x:rRect.x|0, y:rRect.y|0, w:rRect.width|0, h:rRect.height|0})}`);
+  const sane = elRect.width > 0 && elRect.height > 0 && rRect.width > 0 && rRect.height > 0;
+  if (sane) {
+    pass('Bounding rects are non-zero for shadow-tree element and Range');
+    record('H6', 'pass', `editor=${elRect.width|0}x${elRect.height|0}, range=${rRect.width|0}x${rRect.height|0}`);
+  } else {
+    fail('At least one bounding rect collapsed to zero');
+    record('H6', 'fail', 'zero-sized rect');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Run
+// ---------------------------------------------------------------------------
+async function runAll() {
+  log.innerHTML = '';
+  Object.keys(results).forEach(k => delete results[k]);
+  renderSummary();
+  write('navigator.userAgent = ' + navigator.userAgent, 'info');
+  write('getComposedRanges in Selection.prototype = ' + ('getComposedRanges' in Selection.prototype), 'info');
+  write('Selection.prototype.modify = ' + (typeof window.getSelection().modify), 'info');
+  runH1();
+  runH2();
+  runH3();
+  runH4();
+  await runH5();
+  runH6();
+  head('DONE — see compat summary table below');
+  // Emit JSON for harness scraping
+  window.__SPIKE_RESULTS__ = JSON.parse(JSON.stringify(results));
+  write('\nMACHINE-READABLE: ' + JSON.stringify(results), 'info');
+}
+
+document.getElementById('btnAll').addEventListener('click', runAll);
+document.getElementById('btnSeed').addEventListener('click', () => { seedSelection(6, 15); info('Seeded selection inside "beautiful"'); });
+document.getElementById('btnH1').addEventListener('click', runH1);
+document.getElementById('btnH2').addEventListener('click', runH2);
+document.getElementById('btnH3').addEventListener('click', runH3);
+document.getElementById('btnH4').addEventListener('click', runH4);
+document.getElementById('btnH5').addEventListener('click', runH5);
+document.getElementById('btnH6').addEventListener('click', runH6);
+document.getElementById('btnClear').addEventListener('click', () => { log.innerHTML = ''; });
+</script>
+</body>
+</html>
