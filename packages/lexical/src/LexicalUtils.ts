@@ -750,11 +750,12 @@ export function $updateSelectedTextFromDOM(
 ): void {
   // Update the text content with the latest composition text
   const domSelection = getDOMSelectionForEditor(editor);
-  if (domSelection === null) {
+  const endpoints = getDOMSelectionEndpoints(editor, domSelection);
+  if (endpoints === null) {
     return;
   }
-  const anchorNode = domSelection.anchorNode;
-  let {anchorOffset, focusOffset} = domSelection;
+  const anchorNode = endpoints.anchorNode;
+  let {anchorOffset, focusOffset} = endpoints;
   if (anchorNode !== null) {
     let textContent = getAnchorTextFromDOM(anchorNode);
     const node = $getNearestNodeFromDOMNode(anchorNode);
@@ -1883,6 +1884,106 @@ export function getActiveElement(editor: LexicalEditor): Element | null {
     return null;
   }
   return rootElement.ownerDocument.activeElement;
+}
+
+const shadowWarningsEmitted: WeakSet<ShadowRoot> = new WeakSet();
+
+/**
+ * Returns the open `ShadowRoot` that contains the editor's root element, or
+ * `null` if the editor is not mounted inside a shadow tree.
+ *
+ * @internal
+ */
+function getEditorShadowRoot(editor: LexicalEditor): ShadowRoot | null {
+  const rootElement = editor.getRootElement();
+  if (rootElement === null) {
+    return null;
+  }
+  const owner = rootElement.getRootNode();
+  return owner instanceof ShadowRoot ? owner : null;
+}
+
+/**
+ * The plain-object shape returned by {@link getDOMSelectionEndpoints}. These
+ * are the four pieces of native-selection state that Lexical actually consumes
+ * — anchor and focus identity and offsets, plus the collapsed flag.
+ *
+ * @internal
+ */
+export interface DOMSelectionEndpoints {
+  anchorNode: Node | null;
+  anchorOffset: number;
+  focusNode: Node | null;
+  focusOffset: number;
+  isCollapsed: boolean;
+}
+
+/**
+ * Reads the native Selection endpoints in a shadow-aware way.
+ *
+ * On browsers that hide shadow-tree selection details from light-tree script
+ * (Chromium and WebKit), `domSelection.anchorNode` reads as the shadow host
+ * (typically `<body>`) once the selection lives inside an open shadow root.
+ * The actual shadow-tree position is recoverable only via
+ * `selection.getComposedRanges({shadowRoots:[…]})`. Firefox exposes the
+ * shadow-tree node directly through `anchorNode`, so this helper is a
+ * no-op there.
+ *
+ * Important: `getComposedRanges` returns StaticRanges in document order
+ * (start ≤ end). Backward selections (where the user dragged right-to-left
+ * or used Shift+Left arrows) cannot be distinguished from forward selections
+ * via this API — both observe the same start/end. On Chromium and WebKit
+ * inside a shadow root, Lexical loses selection orientation and treats
+ * backward selections as forward. This is a Web Platform limitation, not a
+ * Lexical bug; Firefox is unaffected.
+ *
+ * Returns `null` if `domSelection` is `null`. Falls back to the native
+ * anchor/focus values when there is no shadow root, no support for
+ * `getComposedRanges`, or when the composed-range query returns nothing.
+ *
+ * @internal
+ */
+export function getDOMSelectionEndpoints(
+  editor: LexicalEditor,
+  domSelection: Selection | null,
+): DOMSelectionEndpoints | null {
+  if (domSelection === null) {
+    return null;
+  }
+  const shadowRoot = getEditorShadowRoot(editor);
+  if (shadowRoot !== null) {
+    if (typeof domSelection.getComposedRanges === 'function') {
+      const ranges = domSelection.getComposedRanges({
+        shadowRoots: [shadowRoot],
+      });
+      if (ranges.length > 0) {
+        const r = ranges[0];
+        return {
+          anchorNode: r.startContainer,
+          anchorOffset: r.startOffset,
+          focusNode: r.endContainer,
+          focusOffset: r.endOffset,
+          isCollapsed: r.collapsed,
+        };
+      }
+    } else if (!shadowWarningsEmitted.has(shadowRoot)) {
+      shadowWarningsEmitted.add(shadowRoot);
+
+      console.warn(
+        'Lexical: this editor is mounted inside an open ShadowRoot but ' +
+          'Selection.getComposedRanges() is not available on this browser. ' +
+          'Selection inside the editor may not behave correctly. ' +
+          'See https://developer.mozilla.org/docs/Web/API/Selection/getComposedRanges',
+      );
+    }
+  }
+  return {
+    anchorNode: domSelection.anchorNode,
+    anchorOffset: domSelection.anchorOffset,
+    focusNode: domSelection.focusNode,
+    focusOffset: domSelection.focusOffset,
+    isCollapsed: domSelection.isCollapsed,
+  };
 }
 
 export function $splitNode(

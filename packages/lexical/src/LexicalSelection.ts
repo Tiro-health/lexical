@@ -85,6 +85,7 @@ import {
   $setCompositionKey,
   doesContainSurrogatePair,
   getActiveElement,
+  getDOMSelectionEndpoints,
   getDOMSelectionForEditor,
   getElementByKeyOrThrow,
   INTERNAL_$isBlock,
@@ -1688,9 +1689,20 @@ export class RangeSelection implements BaseSelection {
         // Because a range works on start and end, we might need to flip
         // the anchor and focus points to match what the DOM has, not what
         // the range has specifically.
+        //
+        // Note: in shadow DOM on Chromium/WebKit, `getDOMSelectionEndpoints`
+        // returns endpoints in document order (start..end) and cannot
+        // distinguish backward from forward selections. Backward selections
+        // in shadow context will be observed as forward here; see
+        // {@link getDOMSelectionEndpoints} for details.
+        const postModifyEndpoints = getDOMSelectionEndpoints(
+          editor,
+          domSelection,
+        );
         if (
-          domSelection.anchorNode !== range.startContainer ||
-          domSelection.anchorOffset !== range.startOffset
+          postModifyEndpoints !== null &&
+          (postModifyEndpoints.anchorNode !== range.startContainer ||
+            postModifyEndpoints.anchorOffset !== range.startOffset)
         ) {
           $swapPoints(this);
         }
@@ -2686,13 +2698,14 @@ export function $internalCreateRangeSelection(
   let anchorDOM, focusDOM, anchorOffset, focusOffset;
 
   if (!$isRangeSelection(lastSelection) || useDOMSelection) {
-    if (domSelection === null) {
+    const endpoints = getDOMSelectionEndpoints(editor, domSelection);
+    if (endpoints === null) {
       return null;
     }
-    anchorDOM = domSelection.anchorNode;
-    focusDOM = domSelection.focusNode;
-    anchorOffset = domSelection.anchorOffset;
-    focusOffset = domSelection.focusOffset;
+    anchorDOM = endpoints.anchorNode;
+    focusDOM = endpoints.focusNode;
+    anchorOffset = endpoints.anchorOffset;
+    focusOffset = endpoints.focusOffset;
     if (
       (isSelectionChange || eventType === undefined) &&
       $isRangeSelection(lastSelection) &&
@@ -3060,15 +3073,18 @@ export function $updateDOMSelection(
     // of editor.setRootElement(). If this occurs on init when the
     // editor is already focused, then this can cause the editor to
     // lose focus.
-    if (
-      prevSelection !== null &&
-      isSelectionWithinEditor(
-        editor,
-        domSelection.anchorNode,
-        domSelection.focusNode,
-      )
-    ) {
-      domSelection.removeAllRanges();
+    if (prevSelection !== null) {
+      const endpoints = getDOMSelectionEndpoints(editor, domSelection);
+      if (
+        endpoints !== null &&
+        isSelectionWithinEditor(
+          editor,
+          endpoints.anchorNode,
+          endpoints.focusNode,
+        )
+      ) {
+        domSelection.removeAllRanges();
+      }
     }
 
     return;
@@ -3148,12 +3164,14 @@ export function $updateDOMSelection(
   // an unnecessary selection update. We also skip this check if
   // we're moving selection to within an element, as this can
   // sometimes be problematic around scrolling.
+  const currentEndpoints = getDOMSelectionEndpoints(editor, domSelection);
   if (
+    currentEndpoints !== null &&
     !(domSelection.type === 'Range' && isCollapsed) && // Badly interpreted range selection when collapsed - #1482
-    domSelection.anchorOffset === nextAnchorOffset &&
-    domSelection.focusOffset === nextFocusOffset &&
-    domSelection.anchorNode === nextAnchorNode &&
-    domSelection.focusNode === nextFocusNode
+    currentEndpoints.anchorOffset === nextAnchorOffset &&
+    currentEndpoints.focusOffset === nextFocusOffset &&
+    currentEndpoints.anchorNode === nextAnchorNode &&
+    currentEndpoints.focusNode === nextFocusNode
   ) {
     // If the root element does not have focus, ensure it has focus
     if (activeElement === null || !rootElement.contains(activeElement)) {
