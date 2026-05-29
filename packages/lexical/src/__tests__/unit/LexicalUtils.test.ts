@@ -36,6 +36,7 @@ import {
   getActiveElement,
   getCachedTypeToNodeMap,
   getDOMSelection,
+  getDOMSelectionEndpoints,
   getDOMSelectionForEditor,
   getTextDirection,
   isArray,
@@ -1016,6 +1017,130 @@ describe('DOM selection / activeElement helpers', () => {
       const editor = createEditor();
       expect(editor.getRootElement()).toBe(null);
       expect(getActiveElement(editor)).toBe(null);
+    });
+  });
+});
+
+describe('getDOMSelectionEndpoints (shadow-aware reader)', () => {
+  initializeUnitTest(testEnv => {
+    test('returns null when domSelection is null', () => {
+      expect(getDOMSelectionEndpoints(testEnv.editor, null)).toBe(null);
+    });
+
+    test('falls through to native anchor/focus when editor is not in a shadow root', () => {
+      const {editor, container} = testEnv;
+      // The harness mounts the editor in document.body (not a ShadowRoot).
+      const root = editor.getRootElement()!;
+      expect(root.getRootNode()).toBe(container.ownerDocument);
+
+      // Install a synthetic selection inside the editor.
+      const textNode = document.createTextNode('hello');
+      root.appendChild(textNode);
+      const sel = container.ownerDocument.getSelection()!;
+      const range = container.ownerDocument.createRange();
+      range.setStart(textNode, 1);
+      range.setEnd(textNode, 4);
+      sel.removeAllRanges();
+      sel.addRange(range);
+
+      const endpoints = getDOMSelectionEndpoints(editor, sel);
+      expect(endpoints).not.toBe(null);
+      expect(endpoints!.anchorNode).toBe(textNode);
+      expect(endpoints!.anchorOffset).toBe(1);
+      expect(endpoints!.focusNode).toBe(textNode);
+      expect(endpoints!.focusOffset).toBe(4);
+      expect(endpoints!.isCollapsed).toBe(false);
+
+      root.removeChild(textNode);
+    });
+
+    test('uses getComposedRanges when the editor lives in a ShadowRoot', () => {
+      const {editor} = testEnv;
+      // Move the editor's root into a freshly attached shadow root.
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const shadowRoot = host.attachShadow({mode: 'open'});
+      const newRoot = document.createElement('div');
+      newRoot.setAttribute('contenteditable', 'true');
+      shadowRoot.appendChild(newRoot);
+      editor.setRootElement(newRoot);
+      expect(newRoot.getRootNode()).toBe(shadowRoot);
+
+      const fakeShadowTextNode = document.createTextNode('hello world');
+      newRoot.appendChild(fakeShadowTextNode);
+
+      // Build a synthetic Selection-like object. jsdom does not implement
+      // getComposedRanges, so we install our own stub: when called, it
+      // returns a StaticRange-like object pointing at the shadow text node
+      // (start=2, end=7). The light-tree anchor/focus are set to <body> on
+      // purpose — that's the exact asymmetry Chromium/WebKit exhibits in
+      // real shadow contexts, and we're asserting Lexical sees through it.
+      const composedReturn = [
+        {
+          collapsed: false,
+          endContainer: fakeShadowTextNode,
+          endOffset: 7,
+          startContainer: fakeShadowTextNode,
+          startOffset: 2,
+        },
+      ];
+      const fakeSelection = {
+        anchorNode: document.body,
+        anchorOffset: 0,
+        focusNode: document.body,
+        focusOffset: 0,
+        getComposedRanges: vi.fn((opts: {shadowRoots: ShadowRoot[]}) => {
+          expect(opts.shadowRoots).toEqual([shadowRoot]);
+          return composedReturn;
+        }),
+        isCollapsed: true,
+      } as unknown as Selection;
+
+      const endpoints = getDOMSelectionEndpoints(editor, fakeSelection);
+      expect(endpoints).not.toBe(null);
+      expect(endpoints!.anchorNode).toBe(fakeShadowTextNode);
+      expect(endpoints!.anchorOffset).toBe(2);
+      expect(endpoints!.focusNode).toBe(fakeShadowTextNode);
+      expect(endpoints!.focusOffset).toBe(7);
+      expect(endpoints!.isCollapsed).toBe(false);
+      // Cleanup happens via the harness afterEach.
+      document.body.removeChild(host);
+    });
+
+    test('warns once per ShadowRoot when getComposedRanges is unavailable', () => {
+      const {editor} = testEnv;
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const shadowRoot = host.attachShadow({mode: 'open'});
+      const newRoot = document.createElement('div');
+      newRoot.setAttribute('contenteditable', 'true');
+      shadowRoot.appendChild(newRoot);
+      editor.setRootElement(newRoot);
+
+      // A Selection-like object WITHOUT getComposedRanges.
+      const fakeSelection = {
+        anchorNode: document.body,
+        anchorOffset: 0,
+        focusNode: document.body,
+        focusOffset: 0,
+        isCollapsed: true,
+      } as unknown as Selection;
+
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        // First call: warns and falls back to native fields.
+        const first = getDOMSelectionEndpoints(editor, fakeSelection);
+        expect(first).not.toBe(null);
+        expect(first!.anchorNode).toBe(document.body);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/ShadowRoot/);
+        // Second call: does NOT warn again for the same ShadowRoot.
+        getDOMSelectionEndpoints(editor, fakeSelection);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+      document.body.removeChild(host);
     });
   });
 });

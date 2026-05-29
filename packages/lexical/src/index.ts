@@ -298,6 +298,7 @@ export {
   getActiveElement,
   getDOMOwnerDocument,
   getDOMSelection,
+  getDOMSelectionEndpoints,
   getDOMSelectionForEditor,
   getDOMSelectionFromTarget,
   getDOMTextNode,
