@@ -36,6 +36,7 @@ export const IS_COLLAB_V2 =
 export const IS_COLLAB = IS_COLLAB_V1 || IS_COLLAB_V2;
 const IS_RICH_TEXT = process.env.E2E_EDITOR_MODE !== 'plain-text';
 const IS_PLAIN_TEXT = process.env.E2E_EDITOR_MODE === 'plain-text';
+export const IS_SHADOW_DOM = process.env.E2E_SHADOW_DOM === 'true';
 export const IS_TABLE_HORIZONTAL_SCROLL =
   process.env.E2E_TABLE_MODE !== 'legacy';
 export const SAMPLE_SVG_URL = '/logo.svg';
@@ -97,10 +98,14 @@ export async function initialize({
   tableHorizontalScroll,
   shouldAllowHighlightingWithBrackets,
   selectionAlwaysOnDisplay,
+  isShadowDOM,
 }) {
   const appSettings = {};
   appSettings.isRichText = IS_RICH_TEXT;
   appSettings.emptyEditor = true;
+  if (isShadowDOM) {
+    appSettings.isShadowDOM = true;
+  }
   appSettings.tableHorizontalScroll =
     tableHorizontalScroll ?? IS_TABLE_HORIZONTAL_SCROLL;
   if (isCollab) {
@@ -170,7 +175,13 @@ async function exposeLexicalEditor(page) {
   const leftFrame = getPageOrFrame(page);
   await leftFrame.waitForSelector('.tree-view-output pre');
   await leftFrame.evaluate(() => {
-    window.lexicalEditor = document.querySelector(
+    // Pierce into the open ShadowRoot used by the playground "Shadow DOM"
+    // toggle. Plain `document.querySelector` does not cross shadow
+    // boundaries, so when the editor is mounted inside a shadow host we
+    // have to look there explicitly.
+    const host = document.querySelector('.shadow-dom-host');
+    const scope = (host && host.shadowRoot) || document;
+    window.lexicalEditor = scope.querySelector(
       '[data-lexical-editor="true"]',
     ).__lexicalEditor;
   });
@@ -185,6 +196,7 @@ export const test = base.extend({
   isMaxLength: false,
   isPlainText: IS_PLAIN_TEXT,
   isRichText: IS_RICH_TEXT,
+  isShadowDOM: IS_SHADOW_DOM,
   selectionAlwaysOnDisplay: false,
   shouldAllowHighlightingWithBrackets: false,
   shouldUseLexicalContextMenu: false,
@@ -404,7 +416,9 @@ export async function assertTableSelectionCoordinates(page, coordinates) {
 async function assertSelectionOnPageOrFrame(page, expected) {
   // Assert the selection of the editor matches the snapshot
   const selection = await page.evaluate(() => {
-    const rootElement = document.querySelector('div[contenteditable="true"]');
+    const shadowHost = document.querySelector('.shadow-dom-host');
+    const root = (shadowHost && shadowHost.shadowRoot) || document;
+    const rootElement = root.querySelector('div[contenteditable="true"]');
 
     const getPathFromNode = node => {
       const path = [];
@@ -523,7 +537,9 @@ export async function keyUpCtrlOrAlt(page) {
 async function copyToClipboardPageOrFrame(pageOrFrame) {
   return await pageOrFrame.evaluate(() => {
     const clipboardData = {};
-    const editor = document.querySelector('div[contenteditable="true"]');
+    const shadowHost = document.querySelector('.shadow-dom-host');
+    const root = (shadowHost && shadowHost.shadowRoot) || document;
+    const editor = root.querySelector('div[contenteditable="true"]');
     const copyEvent = new ClipboardEvent('copy');
     Object.defineProperty(copyEvent, 'clipboardData', {
       value: {
@@ -583,10 +599,12 @@ async function pasteWithClipboardDataFromPageOrFrame(
         };
       }
 
+      const shadowHost = document.querySelector('.shadow-dom-host');
+      const root = (shadowHost && shadowHost.shadowRoot) || document;
       const editor =
         document.activeElement && document.activeElement.isContentEditable
           ? document.activeElement
-          : document.querySelector(editorSelector);
+          : root.querySelector(editorSelector);
       const pasteEvent = new ClipboardEvent('paste', {
         bubbles: true,
         cancelable: true,
