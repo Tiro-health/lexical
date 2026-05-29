@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS = {
   isCollab: false,
   isMaxLength: false,
   isRichText: true,
+  isShadowDOM: false,
   isVisibleLineBreak: false,
   listStrictIndent: false,
   measureTypingPerf: false,
