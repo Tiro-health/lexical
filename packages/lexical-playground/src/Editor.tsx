@@ -70,6 +70,7 @@ import TreeViewPlugin from './plugins/TreeViewPlugin';
 import {VersionsPlugin} from './plugins/VersionsPlugin';
 import {VisibleLineBreakExtension} from './plugins/VisibleLineBreakExtension';
 import ContentEditable from './ui/ContentEditable';
+import ShadowDOMWrapper from './ui/ShadowDOMWrapper';
 
 const COLLAB_DOC_ID = 'main';
 
@@ -110,6 +111,7 @@ export default function Editor(): JSX.Element {
       hasFitNestedTables,
       isCharLimitUtf8,
       isRichText,
+      isShadowDOM,
       showTreeView,
       showTableOfContents,
       shouldUseLexicalContextMenu,
@@ -248,7 +250,9 @@ export default function Editor(): JSX.Element {
             ) : null}
             <div className="editor-scroller">
               <div className="editor" ref={onRef}>
-                <ContentEditable placeholder={placeholder} />
+                <ShadowDOMWrapper enabled={isShadowDOM}>
+                  <ContentEditable placeholder={placeholder} />
+                </ShadowDOMWrapper>
               </div>
             </div>
             <TablePlugin
@@ -291,7 +295,9 @@ export default function Editor(): JSX.Element {
             )}
           </>
         ) : (
-          <ContentEditable placeholder={placeholder} />
+          <ShadowDOMWrapper enabled={isShadowDOM}>
+            <ContentEditable placeholder={placeholder} />
+          </ShadowDOMWrapper>
         )}
         {(isCharLimit || isCharLimitUtf8) && (
           <CharacterLimitPlugin
